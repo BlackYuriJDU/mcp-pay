@@ -38,17 +38,16 @@ pub fn validate_manifest(value: &Value) -> Result<(), ValidationError> {
         return Err(ValidationError::MissingField("accepts".into()));
     }
 
-    // Validate mcp_pay version format
-    if let Some(version) = obj.get("mcp_pay").and_then(|v| v.as_str()) {
-        if !version
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.')
-        {
-            return Err(ValidationError::InvalidValue {
-                field: "mcp_pay".into(),
-                reason: "Version must be in format X.Y".into(),
-            });
-        }
+    // Validate mcp_pay version format: a string matching ^\d+\.\d+$, as in the schema
+    if !obj
+        .get("mcp_pay")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_version)
+    {
+        return Err(ValidationError::InvalidValue {
+            field: "mcp_pay".into(),
+            reason: "Version must be a string in format X.Y".into(),
+        });
     }
 
     // Validate accepts is an array
@@ -71,6 +70,15 @@ pub fn validate_manifest(value: &Value) -> Result<(), ValidationError> {
     }
 
     Ok(())
+}
+
+/// Whether `version` is two runs of ASCII digits joined by one dot (`^\d+\.\d+$`).
+fn is_version(version: &str) -> bool {
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match version.split_once('.') {
+        Some((major, minor)) => all_digits(major) && all_digits(minor),
+        None => false,
+    }
 }
 
 fn validate_payment_rail(rail: &Value, index: usize) -> Result<(), ValidationError> {
@@ -207,5 +215,53 @@ mod tests {
         });
 
         assert!(validate_with_schema(&json).is_ok());
+    }
+
+    fn manifest_with_version(version: Value) -> Value {
+        serde_json::json!({
+            "mcp_pay": version,
+            "pricing": {},
+            "accepts": []
+        })
+    }
+
+    #[test]
+    fn test_well_formed_versions_are_accepted() {
+        for version in ["0.1", "10.2", "1.0"] {
+            let json = manifest_with_version(Value::from(version));
+            assert!(validate_manifest(&json).is_ok(), "{version}");
+            assert!(validate_with_schema(&json).is_ok(), "{version}");
+        }
+    }
+
+    #[test]
+    fn test_malformed_versions_are_rejected() {
+        for version in ["", "1", ".", "1..2", "1.2.3", "v0.1", ".1", "1.", "1.a"] {
+            let json = manifest_with_version(Value::from(version));
+            let err = validate_manifest(&json).unwrap_err();
+            assert!(
+                matches!(&err, ValidationError::InvalidValue { field, .. } if field == "mcp_pay"),
+                "{version}: {err}"
+            );
+            assert!(validate_with_schema(&json).is_err(), "{version}");
+        }
+    }
+
+    #[test]
+    fn test_non_string_version_is_rejected() {
+        for version in [
+            serde_json::json!(1),
+            serde_json::json!(0.1),
+            serde_json::json!(null),
+            serde_json::json!(["0.1"]),
+        ] {
+            let json = manifest_with_version(version.clone());
+            let err = validate_manifest(&json).unwrap_err();
+            assert!(
+                matches!(&err, ValidationError::InvalidValue { field, .. } if field == "mcp_pay"),
+                "{version}: {err}"
+            );
+            assert!(validate_with_schema(&json).is_err(), "{version}");
+        }
     }
 }
